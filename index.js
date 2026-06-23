@@ -22,8 +22,48 @@ import { createCliBridge } from './lib/cli-bridge.js';
 import { createPromptTemplates } from './lib/prompt-templates.js';
 import { getKeyPool } from './lib/key-pool.js';
 import { getScheduleEngine } from './lib/schedule-engine.js';
+import { execSync } from 'node:child_process';
 
 const PLUGIN_ID = 'jules-skills';
+
+/**
+ * Detect git context from current working directory.
+ * Returns { repo, branch, owner, sourceId } or null if not in a git repo.
+ */
+function detectGitContext() {
+  try {
+    const cwd = process.cwd();
+    const remote = execSync('git remote get-url origin 2>/dev/null', { cwd, encoding: 'utf8' }).trim();
+    const branch = execSync('git branch --show-current 2>/dev/null', { cwd, encoding: 'utf8' }).trim();
+
+    if (!remote) return null;
+
+    // Parse owner/repo from remote URL (supports https and ssh)
+    let owner, repo;
+    const httpsMatch = remote.match(/github\.com[/:]([^/]+)\/([^/.]+)/);
+    if (httpsMatch) {
+      owner = httpsMatch[1];
+      repo = httpsMatch[2];
+    } else {
+      const sshMatch = remote.match(/github\.com:([^/]+)\/([^/.]+)/);
+      if (sshMatch) {
+        owner = sshMatch[1];
+        repo = sshMatch[2];
+      }
+    }
+
+    if (!owner || !repo) return null;
+
+    return {
+      owner,
+      repo,
+      branch: branch || 'main',
+      sourceId: `github/${owner}/${repo}`
+    };
+  } catch {
+    return null;
+  }
+}
 
 export default function createPlugin(options = {}) {
   const {
@@ -52,7 +92,7 @@ export default function createPlugin(options = {}) {
   return {
     id: PLUGIN_ID,
     name: 'Jules Skills',
-    version: '3.0.0',
+    version: '3.2.0',
 
     tools: [
       // ── Sources ──────────────────────────────────────────────
@@ -88,23 +128,49 @@ export default function createPlugin(options = {}) {
       // ── Sessions ─────────────────────────────────────────────
       {
         name: 'jules_create_session',
-        description: 'Create a new Jules coding session. Supports repoless sessions (omit sourceId).',
+        description: 'Create a new Jules coding session. Supports repoless (omit sourceId) and auto-detects repo/branch from git if not provided.',
         parameters: {
           type: 'object',
           properties: {
             prompt: { type: 'string', description: 'Task description for Jules' },
             title: { type: 'string', description: 'Session title (shown in Jules UI)' },
-            sourceId: { type: 'string', description: 'Source ID (e.g., github/owner/repo). Omit for repoless.' },
-            baseBranch: { type: 'string', description: 'Base branch to work from', default: 'main' },
+            sourceId: { type: 'string', description: 'Source ID (e.g., github/owner/repo). Auto-detected from git if omitted.' },
+            baseBranch: { type: 'string', description: 'Base branch to work from. Auto-detected from git if omitted.', default: 'main' },
             autoPr: { type: 'boolean', description: 'Auto-create PR when done', default: true },
             requirePlanApproval: { type: 'boolean', description: 'Require plan approval before coding', default: false }
           },
           required: ['prompt']
         },
         handler: async (params) => {
-          const session = await jules.createSession(params);
+          // Smart context injection: auto-detect repo/branch from git
+          let { sourceId, baseBranch } = params;
+          let gitContext = null;
+          if (!sourceId) {
+            gitContext = detectGitContext();
+            if (gitContext) {
+              sourceId = gitContext.sourceId;
+              baseBranch = baseBranch || gitContext.branch;
+            }
+          }
+
+          const session = await jules.createSession({
+            ...params,
+            sourceId,
+            baseBranch
+          });
+
           await store.persistSession(session);
-          return session;
+
+          // Enrich response with detection info
+          return {
+            ...session,
+            _detectedContext: gitContext ? {
+              owner: gitContext.owner,
+              repo: gitContext.repo,
+              branch: gitContext.branch,
+              autoDetected: true
+            } : { autoDetected: false }
+          };
         }
       },
       {
@@ -842,7 +908,7 @@ export default function createPlugin(options = {}) {
       // ── Session Utilities ────────────────────────────────────
       {
         name: 'jules_wait_for_session',
-        description: 'Wait for a session to reach a specific state (polling)',
+        description: 'Wait for a session to reach a specific state (polling) with stale session detection',
         parameters: {
           type: 'object',
           properties: {
@@ -850,20 +916,61 @@ export default function createPlugin(options = {}) {
             targetState: { type: 'string', description: 'Target state (e.g., COMPLETED, FAILED)', default: 'COMPLETED' },
             timeoutMs: { type: 'number', description: 'Max wait time in ms', default: 600000 },
             pollIntervalMs: { type: 'number', description: 'Poll interval in ms', default: 10000 },
+            staleThresholdMs: { type: 'number', description: 'Max time in same state before considering stale (ms)', default: 1800000 },
           },
           required: ['sessionId']
         },
         handler: async (params) => {
-          const { sessionId, targetState = 'COMPLETED', timeoutMs = 600000, pollIntervalMs = 10000 } = params;
+          const { sessionId, targetState = 'COMPLETED', timeoutMs = 600000, pollIntervalMs = 10000, staleThresholdMs = 1800000 } = params;
           const start = Date.now();
+          let lastState = null;
+          let stateChangedAt = Date.now();
+
           while (Date.now() - start < timeoutMs) {
-            const session = await jules.getSession(sessionId);
+            let session;
+            let retries = 0;
+            // Retry on 404 — session may not have propagated yet
+            while (retries < 5) {
+              try {
+                session = await jules.getSession(sessionId);
+                break;
+              } catch (err) {
+                if (err.code === 404 && retries < 4) {
+                  retries++;
+                  await new Promise(r => setTimeout(r, 1000 * retries));
+                  continue;
+                }
+                throw err;
+              }
+            }
+
+            if (!session) {
+              return { sessionId, state: 'TIMEOUT', error: 'Session not found after retries', elapsedMs: Date.now() - start };
+            }
+
+            if (session.state !== lastState) {
+              lastState = session.state;
+              stateChangedAt = Date.now();
+            }
+
             if (session.state === targetState) {
               return { sessionId, state: session.state, session, elapsedMs: Date.now() - start };
             }
             if (session.state === 'FAILED' && targetState !== 'FAILED') {
               return { sessionId, state: session.state, session, error: 'Session failed', elapsedMs: Date.now() - start };
             }
+
+            // Detect stale session stuck in non-terminal state
+            if (!['COMPLETED', 'FAILED'].includes(session.state) && (Date.now() - stateChangedAt) > staleThresholdMs) {
+              return {
+                sessionId,
+                state: 'STALE_TIMEOUT',
+                session,
+                error: `Session stuck in ${session.state} for ${Math.round((Date.now() - stateChangedAt) / 60000)} minutes`,
+                elapsedMs: Date.now() - start
+              };
+            }
+
             await new Promise(r => setTimeout(r, pollIntervalMs));
           }
           return { sessionId, state: 'TIMEOUT', error: `Timed out waiting for ${targetState}`, elapsedMs: Date.now() - start };

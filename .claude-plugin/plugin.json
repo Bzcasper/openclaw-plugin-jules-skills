@@ -5,7 +5,7 @@
     "name": "openclaw-community",
     "email": "community@openclaw.dev"
   },
-  "version": "3.0.0",
+  "version": "3.2.0",
   "license": "Apache-2.0",
   "homepage": "https://github.com/google-labs-code/jules-skills",
   "repository": "https://github.com/openclaw-plugins/jules-skills",
