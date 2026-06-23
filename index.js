@@ -8,21 +8,780 @@
  * Ref: https://jules.google/docs/api/reference/
  */
 
-import { createJulesClient } from './lib/jules-client.js';
-import { createSkillRouter } from './lib/skill-router.js';
-import { createSessionStore } from './lib/session-store.js';
-import { createStreamMonitor } from './lib/stream-monitor.js';
-import { createRepolessExecutor } from './lib/repoless-executor.js';
-import { createArtifactExtractor } from './lib/artifact-extractor.js';
-import { createRetryEngine } from './lib/retry-engine.js';
-import { createAgentsMdGenerator } from './lib/agents-md-generator.js';
-import { createAnalytics } from './lib/analytics.js';
-import { createMcpBridge } from './lib/mcp-bridge.js';
-import { createCliBridge } from './lib/cli-bridge.js';
-import { createPromptTemplates } from './lib/prompt-templates.js';
-import { getKeyPool } from './lib/key-pool.js';
-import { getScheduleEngine } from './lib/schedule-engine.js';
-import { execSync } from 'node:child_process';
+      // ── Session Cleanup / GC ──────────────────────────────
+      {
+        name: 'jules_gc_cleanup',
+        description: 'Run session garbage collection (delete old, archive, clean stale, deduplicate)',
+        parameters: {
+          type: 'object',
+          properties: {
+            maxAgeDays: { type: 'number', default: 30 },
+            archiveBeforeDelete: { type: 'boolean', default: true },
+            staleThresholdMinutes: { type: 'number', default: 60 },
+            dryRun: { type: 'boolean', default: false },
+          }
+        },
+        handler: async (params) => {
+          return gc.runCleanup(params);
+        }
+      },
+      {
+        name: 'jules_gc_stats',
+        description: 'Get current session cleanup statistics (ages, states, counts)',
+        handler: async () => {
+          return gc.getStats();
+        }
+      },
+      {
+        name: 'jules_tag_session',
+        description: 'Add a tag to a session for organization',
+        parameters: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: 'Session ID' },
+            tag: { type: 'string', description: 'Tag to add' },
+          },
+          required: ['sessionId', 'tag']
+        },
+        handler: async (params) => {
+          return gc.tagSession(params.sessionId, params.tag);
+        }
+      },
+      {
+        name: 'jules_untag_session',
+        description: 'Remove a tag from a session',
+        parameters: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: 'Session ID' },
+            tag: { type: 'string', description: 'Tag to remove' },
+          },
+          required: ['sessionId', 'tag']
+        },
+        handler: async (params) => {
+          return gc.untagSession(params.sessionId, params.tag);
+        }
+      },
+      {
+        name: 'jules_get_session_tags',
+        description: 'Get all tags associated with a session',
+        parameters: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: 'Session ID' },
+          },
+          required: ['sessionId']
+        },
+        handler: async (params) => {
+          return { tags: gc.getSessionTags(params.sessionId) };
+        }
+      },
+      {
+        name: 'jules_find_sessions_by_tag',
+        description: 'Find sessions that have a specific tag',
+        parameters: {
+          type: 'object',
+          properties: {
+            tag: { type: 'string', description: 'Tag to search for' },
+          },
+          required: ['tag']
+        },
+        handler: async (params) => {
+          return { sessionIds: gc.findByTag(params.tag) };
+        }
+      },
+      {
+        name: 'jules_get_all_tags',
+        description: 'Get a list of all tags in use and their counts',
+        handler: async () => {
+          return { tagCounts: gc.getAllTags() };
+        }
+      },
+
+      // ── Integrations ───────────────────────────────────────────
+      // Supabase direct query
+      {
+        name: 'jules_supabase_query',
+        description: 'Query Supabase tables directly',
+        parameters: {
+          type: 'object',
+          properties: {
+            table: { type: 'string', description: 'Table name' },
+            select: { type: 'string', description: 'Columns to select (e.g., '*', 'id,name')' },
+            filter: { type: 'object', description: 'Filter criteria (e.g., { status: 'completed' })' },
+            limit: { type: 'number', default: 50 },
+            order: { type: 'string', default: 'created_at.desc' },
+          },
+          required: ['table']
+        },
+        handler: async (params) => {
+          return integrations.supabaseQuery(params.table, params);
+        }
+      },
+      // Linear: Create Issue
+      {
+        name: 'jules_linear_create_issue',
+        description: 'Create an issue in Linear',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            description: { type: 'string' },
+            teamId: { type: 'string' },
+            assigneeId: { type: 'string' },
+            priority: { type: 'number', default: 2 },
+            labelIds: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['title']
+        },
+        handler: async (params) => {
+          return integrations.linearCreateIssue(params);
+        }
+      },
+      // Slack Notification
+      {
+        name: 'jules_slack_notify',
+        description: 'Send a notification to Slack',
+        parameters: {
+          type: 'object',
+          properties: {
+            text: { type: 'string', description: 'Message text' },
+            blocks: { type: 'array', items: { type: 'object' }, description: 'Slack message blocks' },
+            channel: { type: 'string', description: 'Channel to send to' },
+          },
+          required: ['text']
+        },
+        handler: async (params) => {
+          return integrations.slackNotify(params);
+        }
+      },
+      // Discord Notification
+      {
+        name: 'jules_discord_notify',
+        description: 'Send a notification to Discord',
+        parameters: {
+          type: 'object',
+          properties: {
+            content: { type: 'string', description: 'Message content' },
+            embeds: { type: 'array', items: { type: 'object' }, description: 'Discord embeds' },
+          },
+          required: ['content']
+        },
+        handler: async (params) => {
+          return integrations.discordNotify(params);
+        }
+      },
+      // Notion: Create Page
+      {
+        name: 'jules_notion_create_page',
+        description: 'Create a page in Notion',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            content: { type: 'string' },
+            databaseId: { type: 'string', description: 'Target database ID' },
+          },
+          required: ['title', 'content']
+        },
+        handler: async (params) => {
+          return integrations.notionCreatePage(params);
+        }
+      },
+      // Trello: Create Card
+      {
+        name: 'jules_trello_create_card',
+        description: 'Create a card in Trello',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            desc: { type: 'string' },
+            listId: { type: 'string', description: 'Target list ID (defaults to first list)' },
+          },
+          required: ['name']
+        },
+        handler: async (params) => {
+          return integrations.trelloCreateCard(params);
+        }
+      },
+      // Jira: Create Issue
+      {
+        name: 'jules_jira_create_issue',
+        description: 'Create an issue in Jira',
+        parameters: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string' },
+            description: { type: 'string' },
+            issueType: { type: 'string', default: 'Task' },
+            priority: { type: 'string', default: 'Medium' },
+          },
+          required: ['summary']
+        },
+        handler: async (params) => {
+          return integrations.jiraCreateIssue(params);
+        }
+      },
+
+      // ── Session Cleanup / GC ──────────────────────────────
+      {
+        name: 'jules_gc_cleanup',
+        description: 'Run session garbage collection (delete old, archive, clean stale, deduplicate)',
+        parameters: {
+          type: 'object',
+          properties: {
+            maxAgeDays: { type: 'number', default: 30 },
+            archiveBeforeDelete: { type: 'boolean', default: true },
+            staleThresholdMinutes: { type: 'number', default: 60 },
+            dryRun: { type: 'boolean', default: false },
+          }
+        },
+        handler: async (params) => {
+          return gc.runCleanup(params);
+        }
+      },
+      {
+        name: 'jules_gc_stats',
+        description: 'Get current session cleanup statistics (ages, states, counts)',
+        handler: async () => {
+          return gc.getStats();
+        }
+      },
+      {
+        name: 'jules_tag_session',
+        description: 'Add a tag to a session for organization',
+        parameters: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: 'Session ID' },
+            tag: { type: 'string', description: 'Tag to add' },
+          },
+          required: ['sessionId', 'tag']
+        },
+        handler: async (params) => {
+          return gc.tagSession(params.sessionId, params.tag);
+        }
+      },
+      {
+        name: 'jules_untag_session',
+        description: 'Remove a tag from a session',
+        parameters: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: 'Session ID' },
+            tag: { type: 'string', description: 'Tag to remove' },
+          },
+          required: ['sessionId', 'tag']
+        },
+        handler: async (params) => {
+          return gc.untagSession(params.sessionId, params.tag);
+        }
+      },
+      {
+        name: 'jules_get_session_tags',
+        description: 'Get all tags associated with a session',
+        parameters: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: 'Session ID' },
+          },
+          required: ['sessionId']
+        },
+        handler: async (params) => {
+          return { tags: gc.getSessionTags(params.sessionId) };
+        }
+      },
+      {
+        name: 'jules_find_sessions_by_tag',
+        description: 'Find sessions that have a specific tag',
+        parameters: {
+          type: 'object',
+          properties: {
+            tag: { type: 'string', description: 'Tag to search for' },
+          },
+          required: ['tag']
+        },
+        handler: async (params) => {
+          return { sessionIds: gc.findByTag(params.tag) };
+        }
+      },
+      {
+        name: 'jules_get_all_tags',
+        description: 'Get a list of all tags in use and their counts',
+        handler: async () => {
+          return { tagCounts: gc.getAllTags() };
+        }
+      },
+
+      // ── Integrations ───────────────────────────────────────────
+      // Supabase direct query
+      {
+        name: 'jules_supabase_query',
+        description: 'Query Supabase tables directly',
+        parameters: {
+          type: 'object',
+          properties: {
+            table: { type: 'string', description: 'Table name' },
+            select: { type: 'string', description: 'Columns to select (e.g., '*', 'id,name')' },
+            filter: { type: 'object', description: 'Filter criteria (e.g., { status: 'completed' })' },
+            limit: { type: 'number', default: 50 },
+            order: { type: 'string', default: 'created_at.desc' },
+          },
+          required: ['table']
+        },
+        handler: async (params) => {
+          return integrations.supabaseQuery(params.table, params);
+        }
+      },
+      // Linear: Create Issue
+      {
+        name: 'jules_linear_create_issue',
+        description: 'Create an issue in Linear',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            description: { type: 'string' },
+            teamId: { type: 'string' },
+            assigneeId: { type: 'string' },
+            priority: { type: 'number', default: 2 },
+            labelIds: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['title']
+        },
+        handler: async (params) => {
+          return integrations.linearCreateIssue(params);
+        }
+      },
+      // Slack Notification
+      {
+        name: 'jules_slack_notify',
+        description: 'Send a notification to Slack',
+        parameters: {
+          type: 'object',
+          properties: {
+            text: { type: 'string', description: 'Message text' },
+            blocks: { type: 'array', items: { type: 'object' }, description: 'Slack message blocks' },
+            channel: { type: 'string', description: 'Channel to send to' },
+          },
+          required: ['text']
+        },
+        handler: async (params) => {
+          return integrations.slackNotify(params);
+        }
+      },
+      // Discord Notification
+      {
+        name: 'jules_discord_notify',
+        description: 'Send a notification to Discord',
+        parameters: {
+          type: 'object',
+          properties: {
+            content: { type: 'string', description: 'Message content' },
+            embeds: { type: 'array', items: { type: 'object' }, description: 'Discord embeds' },
+          },
+          required: ['content']
+        },
+        handler: async (params) => {
+          return integrations.discordNotify(params);
+        }
+      },
+      // Notion: Create Page
+      {
+        name: 'jules_notion_create_page',
+        description: 'Create a page in Notion',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            content: { type: 'string' },
+            databaseId: { type: 'string', description: 'Target database ID' },
+          },
+          required: ['title', 'content']
+        },
+        handler: async (params) => {
+          return integrations.notionCreatePage(params);
+        }
+      },
+      // Trello: Create Card
+      {
+        name: 'jules_trello_create_card',
+        description: 'Create a card in Trello',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            desc: { type: 'string' },
+            listId: { type: 'string', description: 'Target list ID (defaults to first list)' },
+          },
+          required: ['name']
+        },
+        handler: async (params) => {
+          return integrations.trelloCreateCard(params);
+        }
+      },
+      // Jira: Create Issue
+      {
+        name: 'jules_jira_create_issue',
+        description: 'Create an issue in Jira',
+        parameters: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string' },
+            description: { type: 'string' },
+            issueType: { type: 'string', default: 'Task' },
+            priority: { type: 'string', default: 'Medium' },
+          },
+          required: ['summary']
+        },
+        handler: async (params) => {
+          return integrations.jiraCreateIssue(params);
+        }
+
+        }
+      },
+
+      // ── Session Cleanup / GC ──────────────────────────────
+      {
+        name: 'jules_gc_cleanup',
+        description: 'Run session garbage collection (delete old, archive, clean stale, deduplicate)',
+        parameters: {
+          type: 'object',
+          properties: {
+            maxAgeDays: { type: 'number', default: 30 },
+            archiveBeforeDelete: { type: 'boolean', default: true },
+            staleThresholdMinutes: { type: 'number', default: 60 },
+            dryRun: { type: 'boolean', default: false },
+          }
+        },
+        handler: async (params) => {
+          return gc.runCleanup(params);
+        }
+      },
+      {
+        name: 'jules_gc_stats',
+        description: 'Get current session cleanup statistics (ages, states, counts)',
+        handler: async () => {
+          return gc.getStats();
+        }
+      },
+      {
+        name: 'jules_tag_session',
+        description: 'Add a tag to a session for organization',
+        parameters: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: 'Session ID' },
+            tag: { type: 'string', description: 'Tag to add' },
+          },
+          required: ['sessionId', 'tag']
+        },
+        handler: async (params) => {
+          return gc.tagSession(params.sessionId, params.tag);
+        }
+      },
+      {
+        name: 'jules_untag_session',
+        description: 'Remove a tag from a session',
+        parameters: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: 'Session ID' },
+            tag: { type: 'string', description: 'Tag to remove' },
+          },
+          required: ['sessionId', 'tag']
+        },
+        handler: async (params) => {
+          return gc.untagSession(params.sessionId, params.tag);
+        }
+      },
+      {
+        name: 'jules_get_session_tags',
+        description: 'Get all tags associated with a session',
+        parameters: {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: 'Session ID' },
+          },
+          required: ['sessionId']
+        },
+        handler: async (params) => {
+          return { tags: gc.getSessionTags(params.sessionId) };
+        }
+      },
+      {
+        name: 'jules_find_sessions_by_tag',
+        description: 'Find sessions that have a specific tag',
+        parameters: {
+          type: 'object',
+          properties: {
+            tag: { type: 'string', description: 'Tag to search for' },
+          },
+          required: ['tag']
+        },
+        handler: async (params) => {
+          return { sessionIds: gc.findByTag(params.tag) };
+        }
+      },
+      {
+        name: 'jules_get_all_tags',
+        description: 'Get a list of all tags in use and their counts',
+        handler: async () => {
+          return { tagCounts: gc.getAllTags() };
+        }
+      },
+
+      // ── Integrations ───────────────────────────────────────────
+      // Supabase direct query
+      {
+        name: 'jules_supabase_query',
+        description: 'Query Supabase tables directly',
+        parameters: {
+          type: 'object',
+          properties: {
+            table: { type: 'string', description: 'Table name' },
+            select: { type: 'string', description: 'Columns to select (e.g., '*', 'id,name')' },
+            filter: { type: 'object', description: 'Filter criteria (e.g., { status: 'completed' })' },
+            limit: { type: 'number', default: 50 },
+            order: { type: 'string', default: 'created_at.desc' },
+          },
+          required: ['table']
+        },
+        handler: async (params) => {
+          return integrations.supabaseQuery(params.table, params);
+        }
+      },
+      // Linear: Create Issue
+      {
+        name: 'jules_linear_create_issue',
+        description: 'Create an issue in Linear',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            description: { type: 'string' },
+            teamId: { type: 'string' },
+            assigneeId: { type: 'string' },
+            priority: { type: 'number', default: 2 },
+            labelIds: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['title']
+        },
+        handler: async (params) => {
+          return integrations.linearCreateIssue(params);
+        }
+      },
+      // Slack Notification
+      {
+        name: 'jules_slack_notify',
+        description: 'Send a notification to Slack',
+        parameters: {
+          type: 'object',
+          properties: {
+            text: { type: 'string', description: 'Message text' },
+            blocks: { type: 'array', items: { type: 'object' }, description: 'Slack message blocks' },
+            channel: { type: 'string', description: 'Channel to send to' },
+          },
+          required: ['text']
+        },
+        handler: async (params) => {
+          return integrations.slackNotify(params);
+        }
+      },
+      // Discord Notification
+      {
+        name: 'jules_discord_notify',
+        description: 'Send a notification to Discord',
+        parameters: {
+          type: 'object',
+          properties: {
+            content: { type: 'string', description: 'Message content' },
+            embeds: { type: 'array', items: { type: 'object' }, description: 'Discord embeds' },
+          },
+          required: ['content']
+        },
+        handler: async (params) => {
+          return integrations.discordNotify(params);
+        }
+      },
+      // Notion: Create Page
+      {
+        name: 'jules_notion_create_page',
+        description: 'Create a page in Notion',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            content: { type: 'string' },
+            databaseId: { type: 'string', description: 'Target database ID' },
+          },
+          required: ['title', 'content']
+        },
+        handler: async (params) => {
+          return integrations.notionCreatePage(params);
+        }
+      },
+      // Trello: Create Card
+      {
+        name: 'jules_trello_create_card',
+        description: 'Create a card in Trello',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            desc: { type: 'string' },
+            listId: { type: 'string', description: 'Target list ID (defaults to first list)' },
+          },
+          required: ['name']
+        },
+        handler: async (params) => {
+          return integrations.trelloCreateCard(params);
+        }
+      },
+      // Jira: Create Issue
+      {
+        name: 'jules_jira_create_issue',
+        description: 'Create an issue in Jira',
+        parameters: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string' },
+            description: { type: 'string' },
+            issueType: { type: 'string', default: 'Task' },
+            priority: { type: 'string', default: 'Medium' },
+          },
+          required: ['summary']
+        },
+        handler: async (params) => {
+          return integrations.jiraCreateIssue(params);
+        }
+      },
+
+      // ── Health Checker ───────────────────────────────────────
+      {
+        name: 'jules_health_check',
+        description: 'Run comprehensive diagnostics on the Jules plugin setup',
+        handler: async () => {
+          return healthChecker.runHealthCheck();
+        }
+      },
+      {
+        name: 'jules_quick_health_check',
+        description: 'Perform a quick check of Jules API connectivity',
+        handler: async () => {
+          return healthChecker.quickCheck();
+        }
+      },
+    ],
+
+    hooks: [
+      {
+        event: 'pre_gateway_dispatch',
+        handler: async (context) => {
+          const { agentTurn, messages } = context;
+          const lastMessage = messages?.[messages.length - 1];
+          if (!lastMessage?.content) return context;
+
+          const content = lastMessage.content;
+          const julesPattern = /jules|fleet|parallel.*agent|issue.*triage/i;
+          if (!julesPattern.test(content)) return context;
+
+          try {
+            const sessions = await jules.listSessions({ pageSize: 5 });
+            const running = (sessions.sessions || []).filter(s =>
+              ['QUEUED', 'PLANNING', 'IN_PROGRESS', 'AWAITING_PLAN_APPROVAL', 'AWAITING_USER_FEEDBACK'].includes(s.state)
+            );
+
+            if (running.length > 0) {
+              context.systemContext = context.systemContext || '';
+              context.systemContext += `\n\n[Active Jules Sessions]\n${running.map(s =>
+                `- ${s.id}: ${s.state} — ${s.title || s.prompt?.substring(0, 80)}`
+              ).join('\n')}`;
+            }
+          } catch {}
+          return context;
+        }
+      },
+      {
+        event: 'transform_tool_result',
+        handler: async (context) => {
+          const { toolName, result } = context;
+          if (!toolName?.startsWith('jules_')) return context;
+
+          if (result?.sessions) {
+            result._formatted = result.sessions.map(s =>
+              `**${s.id}** — ${s.state || s.status}\n  ${s.title || s.prompt?.substring(0, 100)}`
+            ).join('\n\n');
+          } else if (result?.activities) {
+            result._formatted = result.activities.map(a =>
+              `[${a.originator}] ${a.description || a.type} — ${(a.artifacts || []).length} artifacts`
+            ).join('\n');
+          } else if (result?.sources) {
+            result._formatted = result.sources.map(s =>
+              `- **${s.id}**: ${s.githubRepo?.owner}/${s.githubRepo?.repo} (${s.githubRepo?.isPrivate ? 'private' : 'public'})`
+            ).join('\n');
+          }
+          return context;
+        }
+      },
+      {
+        event: 'post_tool',
+        handler: async (context) => {
+          const { toolName, result } = context;
+          if (!toolName?.startsWith('jules_')) return context;
+
+          // Notify integrations about session state changes
+          if (toolName === 'jules_create_session' && result) {
+            await integrations.notifySessionEvent(result, 'created');
+          }
+          if (toolName === 'jules_get_session' && result && ['COMPLETED', 'FAILED'].includes(result.state)) {
+            await integrations.notifySessionEvent(result, result.state.toLowerCase());
+          }
+
+          // Persist session to store if relevant state change
+          if (toolName === 'jules_get_session' && result && ['COMPLETED', 'FAILED'].includes(result.state)) {
+            await store.persistSession(result);
+          }
+
+          // Write session data to Mem0 for memory/search
+          if (toolName === 'jules_get_session' && result && (result.state === 'COMPLETED' || result.state === 'FAILED')) {
+             await store.writeMemory({ sessionId: result.id, state: result.state, title: result.title, prompt: result.prompt, outputs: result.outputs });
+          }
+
+          return context;
+        }
+      }
+    ],
+
+    skills: [
+      {
+        name: 'automate-github-issues',
+        path: 'skills/automate-github-issues/SKILL.md'
+      }
+    ],
+
+    async onActivate() {
+      console.log(`[${PLUGIN_ID}] Plugin activated`);
+      if (!julesApiKey) {
+        console.warn(`[${PLUGIN_ID}] JULES_API_KEY not set. Jules tools will fail.`);
+      }
+      scheduleEngine.startAll();
+      const schedules = scheduleEngine.listSchedules().filter(s => s.enabled);
+      if (schedules.length > 0) {
+        console.log(`[${PLUGIN_ID}] Started ${schedules.length} scheduled task(s)`);
+      }
+      // Auto-run cleanup on activation (optional, configurable)
+      // gc.runCleanup({ maxAgeDays: 7, dryRun: true });
+    },
+
+    async onDeactivate() {
+      scheduleEngine.stopAll();
+      console.log(`[${PLUGIN_ID}] Plugin deactivated`);
+    }
+  };
+}
+
 
 const PLUGIN_ID = 'jules-skills';
 
@@ -88,6 +847,29 @@ export default function createPlugin(options = {}) {
   const templates = createPromptTemplates();
   const keyPool = getKeyPool();
   const scheduleEngine = getScheduleEngine(jules);
+  const gc = createSessionGC({ julesClient: jules });
+  const integrations = createIntegrations({
+    supabaseUrl,
+    supabaseKey,
+    linearApiKey: process.env.LINEAR_API_KEY,
+    slackWebhookUrl: process.env.SLACK_WEBHOOK_URL,
+    discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL,
+    notionApiKey: process.env.NOTION_API_KEY,
+    notionDatabaseId: process.env.NOTION_DATABASE_ID,
+    trelloApiKey: process.env.TRELLO_API_KEY,
+    trelloBoardId: process.env.TRELLO_BOARD_ID,
+    jiraBaseUrl: process.env.JIRA_BASE_URL,
+    jiraEmail: process.env.JIRA_EMAIL,
+    jiraApiKey: process.env.JIRA_API_KEY,
+    jiraProjectKey: process.env.JIRA_PROJECT_KEY,
+  });
+  const healthChecker = createHealthChecker({
+    julesClient: jules,
+    keyPool,
+    scheduleEngine,
+    cliBridge,
+    integrations,
+  });
 
   return {
     id: PLUGIN_ID,
