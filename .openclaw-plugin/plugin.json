@@ -1,0 +1,73 @@
+{
+  "name": "jules-skills",
+  "description": "Automated GitHub issue triage and resolution using parallel Jules coding agents",
+  "version": "3.0.0",
+  "openclaw": {
+    "minVersion": "2026.6.0",
+    "permissions": ["bash", "read", "write", "web"],
+    "hooks": ["pre_gateway_dispatch", "transform_tool_result", "post_tool"]
+  },
+  "skills": [
+    "automate-github-issues"
+  ],
+  "commands": [
+    "jules-status",
+    "jules-dispatch",
+    "jules-merge"
+  ],
+  "agents": [
+    "jules-fleet"
+  ],
+  "tools": [
+    "jules_list_sources",
+    "jules_get_source",
+    "jules_create_session",
+    "jules_get_session",
+    "jules_list_sessions",
+    "jules_delete_session",
+    "jules_list_activities",
+    "jules_send_message",
+    "jules_approve_plan",
+    "jules_cancel_session",
+    "jules_batch_sessions",
+    "jules_automate_github_issues",
+    "jules_query_local_cache",
+    "jules_stream_session",
+    "jules_get_active_streams",
+    "jules_repoless_execute",
+    "jules_repoless_batch",
+    "jules_extract_artifacts",
+    "jules_parse_diff",
+    "jules_create_with_retry",
+    "jules_retry_session",
+    "jules_generate_agents_md",
+    "jules_generate_agents_md_from_package",
+    "jules_get_analytics",
+    "jules_record_session_analytics",
+    "jules_export_analytics",
+    "jules_register_mcp_tool",
+    "jules_start_mcp_server",
+    "jules_list_mcp_clients",
+    "jules_cli_status",
+    "jules_cli_install",
+    "jules_cli_new",
+    "jules_cli_list",
+    "jules_cli_pull",
+    "jules_cli_pipeline",
+    "jules_list_templates",
+    "jules_build_prompt",
+    "jules_create_from_template",
+    "jules_add_api_key",
+    "jules_remove_api_key",
+    "jules_list_api_keys",
+    "jules_get_key_pool_status",
+    "jules_toggle_key",
+    "jules_schedule_task",
+    "jules_list_schedules",
+    "jules_remove_schedule",
+    "jules_toggle_schedule",
+    "jules_wait_for_session",
+    "jules_health_check",
+    "jules_describe_error"
+  ]
+}

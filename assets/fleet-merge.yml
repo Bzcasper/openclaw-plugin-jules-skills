@@ -1,0 +1,36 @@
+# Fleet Merge Workflow
+# Triggered on PR open events, merges Jules PRs sequentially
+
+name: Fleet Merge
+
+on:
+  pull_request:
+    types: [opened]
+  workflow_dispatch:
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    if: github.actor == 'jules[bot]'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: cd scripts/fleet && npm install
+
+      - name: Wait for CI
+        run: |
+          echo "Waiting for CI checks to pass..."
+          sleep 60
+
+      - name: Merge PR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh pr merge ${{ github.event.pull_request.number }} --squash --auto

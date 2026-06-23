@@ -1,0 +1,25 @@
+{
+  "hooks": [
+    {
+      "name": "jules-intent-detector",
+      "event": "pre_gateway_dispatch",
+      "description": "Detects Jules-related intent and injects active session context",
+      "handler": "hooks/pre-dispatch.js",
+      "priority": 10
+    },
+    {
+      "name": "jules-result-formatter",
+      "event": "transform_tool_result",
+      "description": "Formats raw Jules API responses into readable markdown",
+      "handler": "hooks/transform-result.js",
+      "priority": 20
+    },
+    {
+      "name": "jules-session-persister",
+      "event": "post_tool",
+      "description": "Persists completed sessions to Supabase and Mem0",
+      "handler": "hooks/post-tool.js",
+      "priority": 30
+    }
+  ]
+}

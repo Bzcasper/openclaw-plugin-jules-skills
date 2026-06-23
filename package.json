@@ -1,0 +1,38 @@
+{
+  "name": "openclaw-plugin-jules-skills",
+  "version": "3.0.0",
+  "description": "OpenClaw plugin for automated GitHub issue triage using Jules coding agents",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "lint": "node --check index.js && node --check lib/*.js && node --check scripts/*.js && node --check scripts/github/*.js && node --check hooks/*.js",
+    "test": "node --test test/*.test.js",
+    "test:unit": "node --test test/unit/*.test.js",
+    "test:integration": "node --test test/integration/*.test.js",
+    "migrate": "node scripts/migrate-supabase.js",
+    "test-connection": "node scripts/test-connection.js"
+  },
+  "dependencies": {
+    "octokit": "^4.1.0"
+  },
+  "devDependencies": {},
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "jules",
+    "google-labs",
+    "github",
+    "issues",
+    "automation",
+    "parallel-agents",
+    "fleet",
+    "openclaw",
+    "plugin"
+  ],
+  "license": "Apache-2.0",
+  "openclaw": {
+    "plugin": true,
+    "type": "skills"
+  }
+}

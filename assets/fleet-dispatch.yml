@@ -1,0 +1,43 @@
+# Fleet Dispatch Workflow
+# Runs the Jules planning + dispatch pipeline on a cron schedule
+
+name: Fleet Dispatch
+
+on:
+  schedule:
+    - cron: '0 6 * * *'  # Daily at 6am UTC
+  workflow_dispatch:
+    inputs:
+      max_issues:
+        description: 'Max issues to process'
+        required: false
+        default: '10'
+      concurrency:
+        description: 'Max parallel agents'
+        required: false
+        default: '5'
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: cd scripts/fleet && npm install
+
+      - name: Run fleet pipeline
+        env:
+          JULES_API_KEY: ${{ secrets.JULES_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd scripts/fleet
+          node fleet-analyze.js
+          node fleet-plan.js ${{ github.event.inputs.max_issues || '10' }}
+          node fleet-dispatch.js .fleet/$(date +%Y-%m-%d)/issue_tasks.json ${{ secrets.JULES_SOURCE_ID }}

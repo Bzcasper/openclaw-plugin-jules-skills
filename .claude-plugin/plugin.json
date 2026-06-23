@@ -1,0 +1,14 @@
+{
+  "name": "jules-skills",
+  "description": "Automated GitHub issue triage and resolution using parallel Jules coding agents. Integrates the google-labs-code/jules-skills pipeline into OpenClaw.",
+  "author": {
+    "name": "openclaw-community",
+    "email": "community@openclaw.dev"
+  },
+  "version": "3.0.0",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/google-labs-code/jules-skills",
+  "repository": "https://github.com/openclaw-plugins/jules-skills",
+  "category": "development",
+  "keywords": ["jules", "github", "issues", "automation", "parallel-agents", "fleet"]
+}
